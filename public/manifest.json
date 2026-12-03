@@ -1,0 +1,17 @@
+{
+  "name": "Paper Reader",
+  "short_name": "PaperReader",
+  "description": "原版排版 PDF 文献阅读与笔记工具",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#faf8f3",
+  "theme_color": "#b83b2e",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

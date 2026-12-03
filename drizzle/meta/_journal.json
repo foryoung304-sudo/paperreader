@@ -1,0 +1,62 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1794989535971,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1794989535971,
+      "tag": "0002_papers_vocab_explanations_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1794992265446,
+      "tag": "0003_add_paper_pdf_blob_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1794995776926,
+      "tag": "0004_add_paper_guide_json",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1794996530840,
+      "tag": "0005_add_paper_guide_progress_json",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1794996681922,
+      "tag": "0006_create_guide_parts_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795072117718,
+      "tag": "0007_create_annotations_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795243480158,
+      "tag": "0008_create_paper_chats_table",
+      "breakpoints": true
+    }
+  ]
+}

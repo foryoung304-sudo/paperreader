@@ -1,0 +1,310 @@
+@import "tailwindcss";
+
+/* ============================================================
+   Paper Reader Theme System
+   Four themes: Paper / Sepia / Jade / Midnight
+   ============================================================ */
+
+:root,
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #faf8f3;
+  --bg-subtle: #f2ede3;
+  --surface: #ffffff;
+  --surface-elevated: rgba(255, 255, 255, 0.96);
+  --text: #1a1c20;
+  --dim: #68645c;
+  --border: #e5dfd2;
+  --accent: #b83b2e;
+  --accent-hover: #9d2e22;
+  --accent-soft: rgba(184, 59, 46, 0.09);
+  --accent2: #2b4c7e;
+  --accent2-soft: rgba(43, 76, 126, 0.1);
+  --gold: #b08938;
+  --gold-soft: rgba(176, 137, 56, 0.14);
+  --emerald: #2e6f52;
+  --emerald-soft: rgba(46, 111, 82, 0.11);
+  --shadow-sm: 0 2px 10px rgba(26, 28, 32, 0.04);
+  --shadow-md: 0 12px 32px rgba(26, 28, 32, 0.08);
+  --shadow-lg: 0 24px 64px rgba(26, 28, 32, 0.13);
+  --radius: 16px;
+}
+
+[data-theme="sepia"] {
+  --bg: #f4ecdc;
+  --bg-subtle: #eae0ca;
+  --surface: #fbf6eb;
+  --surface-elevated: rgba(251, 246, 235, 0.96);
+  --text: #2c241b;
+  --dim: #736452;
+  --border: #dfd3bd;
+  --accent: #a63d2d;
+  --accent-hover: #8d3022;
+  --accent-soft: rgba(166, 61, 45, 0.1);
+  --accent2: #34547a;
+  --accent2-soft: rgba(52, 84, 122, 0.12);
+  --gold: #a87f2c;
+  --gold-soft: rgba(168, 127, 44, 0.15);
+  --emerald: #2f6b4e;
+  --emerald-soft: rgba(47, 107, 78, 0.12);
+  --shadow-sm: 0 2px 10px rgba(44, 36, 27, 0.05);
+  --shadow-md: 0 12px 32px rgba(44, 36, 27, 0.09);
+  --shadow-lg: 0 24px 64px rgba(44, 36, 27, 0.15);
+}
+
+[data-theme="jade"] {
+  --bg: #eef4ef;
+  --bg-subtle: #e3ece5;
+  --surface: #f8fbf8;
+  --surface-elevated: rgba(248, 251, 248, 0.96);
+  --text: #1b2822;
+  --dim: #576d61;
+  --border: #d3e1d7;
+  --accent: #c0602b;
+  --accent-hover: #a34e1f;
+  --accent-soft: rgba(192, 96, 43, 0.12);
+  --accent2: #2d5a7b;
+  --accent2-soft: rgba(45, 90, 123, 0.11);
+  --gold: #a68232;
+  --gold-soft: rgba(166, 130, 50, 0.14);
+  --emerald: #237a57;
+  --emerald-soft: rgba(35, 122, 87, 0.12);
+  --shadow-sm: 0 2px 10px rgba(27, 40, 34, 0.04);
+  --shadow-md: 0 12px 32px rgba(27, 40, 34, 0.08);
+  --shadow-lg: 0 24px 64px rgba(27, 40, 34, 0.13);
+}
+
+[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg: #0e1117;
+  --bg-subtle: #151923;
+  --surface: #1b202c;
+  --surface-elevated: rgba(27, 32, 44, 0.96);
+  --text: #eceae4;
+  --dim: #97948a;
+  --border: #2a3040;
+  --accent: #e46b56;
+  --accent-hover: #f07b67;
+  --accent-soft: rgba(228, 107, 86, 0.16);
+  --accent2: #87a7dc;
+  --accent2-soft: rgba(135, 167, 220, 0.16);
+  --gold: #dfb35a;
+  --gold-soft: rgba(223, 179, 90, 0.16);
+  --emerald: #57b48a;
+  --emerald-soft: rgba(87, 180, 138, 0.16);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  transition: background-color 200ms ease, color 200ms ease;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+select,
+option {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+/* Accessible keyboard focus ring across all controls (even with Tailwind outline-none) */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent2);
+  outline-offset: 2px;
+}
+
+.serif-sc {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  text-wrap: balance;
+}
+
+.serif-en {
+  font-family: Georgia, "Times New Roman", "Noto Serif SC", serif;
+}
+
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean quiet paper canvas (no decorative radial gradient washes) */
+.paper-ambient {
+  background-color: var(--bg);
+}
+
+/* Refined book-card hover elevation (compositor-friendly transform + shadow) */
+.book-card {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    border-color 180ms ease;
+}
+
+.book-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .book-card:hover {
+    transform: none;
+  }
+}
+
+.glass-bar {
+  background: var(--surface-elevated);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 1px 0 var(--border), 0 4px 14px rgba(0, 0, 0, 0.04);
+}
+
+/* Cinnabar scholarly seal stamp */
+.seal-stamp {
+  border: 1.5px solid var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(184, 59, 46, 0.18);
+  letter-spacing: 0.12em;
+}
+
+/* Eye-care PDF filters for late-night reading */
+.pdf-filter-dark canvas {
+  filter: invert(0.89) hue-rotate(180deg) contrast(0.95) brightness(0.96);
+  transition: filter 260ms ease;
+}
+
+.pdf-filter-warm canvas {
+  filter: sepia(0.22) contrast(0.97) brightness(0.97);
+  transition: filter 260ms ease;
+}
+
+/* 3D Flashcard perspective utilities */
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Official PDF.js TextLayer rules for pixel-accurate text selection */
+.textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: transparent;
+  z-index: 2;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+}
+
+.textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+
+.textLayer span[role="img"] {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.textLayer ::selection {
+  background: rgba(43, 76, 126, 0.28);
+  color: transparent;
+}
+
+.textLayer br::selection {
+  background: transparent;
+}
+
+.textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.textLayer.selecting .endOfContent {
+  top: 0;
+}
+
+/* Anchored sentence note highlight pulse */
+@keyframes anchorPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(184, 59, 46, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(184, 59, 46, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(184, 59, 46, 0);
+  }
+}
+
+.note-anchor-pulse {
+  animation: anchorPulse 1.1s ease-out 2;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--dim);
+}

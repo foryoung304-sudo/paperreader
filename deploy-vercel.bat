@@ -1,0 +1,6 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+echo [Paper Reader] 正在构建公网 PWA 并部署到 Vercel（首次运行会弹出浏览器登录一次）...
+call npx vercel --prod
+pause

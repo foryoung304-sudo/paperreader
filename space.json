@@ -1,0 +1,8 @@
+{
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "读论文工具",
+  "platformVersion": 31,
+  "runtime": "typescript",
+  "slug": "du-lun-wen-gong-ju"
+}
