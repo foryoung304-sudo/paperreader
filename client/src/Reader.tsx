@@ -15,6 +15,7 @@ import {
   Eraser,
   Eye,
   FileEdit,
+  Hand,
   Highlighter,
   Languages,
   Layers,
@@ -23,12 +24,14 @@ import {
   MessageSquareText,
   PenTool,
   Quote,
+  Redo2,
   Search,
   Send,
   Settings,
   ShieldCheck,
   Sparkles,
   TextCursorInput,
+  Trash2,
   Type,
   Undo2,
   X,
@@ -131,7 +134,7 @@ export function Reader({
   };
   const [pageIdx, setPageIdx] = useState<number | null>(initialPage ?? null);
   const [mode, setMode] = useState<"word" | "sentence" | "select" | "ink">("word");
-  const [leftTab, setLeftTab] = useState<"toc" | "figures" | "refs" | "search" | null>(null);
+  const [leftTab, setLeftTab] = useState<"toc" | "figures" | "refs" | "ink" | "search" | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [refQuery, setRefQuery] = useState("");
   const [jumpHistory, setJumpHistory] = useState<number[]>([]);
@@ -158,12 +161,34 @@ export function Reader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
 
-  // Ink annotation state
+  // Ink annotation state (v2 normalized strokes, palm rejection ON by default, 50-step undo/redo)
   const [inkTool, setInkTool] = useState<InkTool>("pen");
-  const [inkColor, setInkColor] = useState("#b83b2e");
-  const [inkWidth, setInkWidth] = useState(2.5);
+  const [inkColor, setInkColor] = useState("#1a1c20");
+  const [inkWidth, setInkWidth] = useState(2.6);
   const [isHighlighter, setIsHighlighter] = useState(false);
+  const [inkPenOnly, setInkPenOnly] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("paper_reader_ink_pen_only_v1");
+      return saved === "0" ? false : true;
+    } catch {
+      return true;
+    }
+  });
+  const toggleInkPenOnly = () => {
+    setInkPenOnly((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("paper_reader_ink_pen_only_v1", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [inkStrokes, setInkStrokes] = useState<InkStroke[]>([]);
+  const [inkUndoStack, setInkUndoStack] = useState<InkStroke[][]>([]);
+  const [inkRedoStack, setInkRedoStack] = useState<InkStroke[][]>([]);
+  const [confirmClearInk, setConfirmClearInk] = useState(false);
   const inkLoadedRef = useRef<string | null>(null);
 
   const paper = paperQuery.data?.paper;
@@ -175,6 +200,20 @@ export function Reader({
     enabled: Boolean(paper?.hasPdf),
   });
 
+  const annotatedPagesQuery = useQuery({
+    queryKey: ["annotatedPages", paperId],
+    queryFn: () => api.listAnnotatedPages(paperId),
+    enabled: Boolean(paper?.hasPdf),
+  });
+
+  useEffect(() => {
+    // Reset per-page undo/redo & clear confirmation on page or paper switch
+    setInkUndoStack([]);
+    setInkRedoStack([]);
+    setConfirmClearInk(false);
+    inkLoadedRef.current = null;
+  }, [paperId, currentPage]);
+
   useEffect(() => {
     const key = `${paperId}:${currentPage}`;
     if (annotationsQuery.data && inkLoadedRef.current !== key) {
@@ -185,6 +224,11 @@ export function Reader({
 
   const inkSaveMutation = useMutation({
     mutationFn: (args: { page: number; strokes: InkStroke[] }) => api.saveAnnotations(paperId, args.page, args.strokes),
+    onSuccess: (_data, vars) => {
+      queryClient.setQueryData(["annotations", paperId, vars.page], { strokes: vars.strokes });
+      queryClient.invalidateQueries({ queryKey: ["annotatedPages", paperId] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+    },
   });
 
   const progressMutation = useMutation({
@@ -370,6 +414,19 @@ export function Reader({
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (mode === "ink" && (e.ctrlKey || e.metaKey)) {
+        const k = e.key.toLowerCase();
+        if (k === "z" && !e.shiftKey) {
+          e.preventDefault();
+          undoStroke();
+          return;
+        }
+        if (k === "y" || (k === "z" && e.shiftKey)) {
+          e.preventDefault();
+          redoStroke();
+          return;
+        }
+      }
       if (e.key === "ArrowLeft") goPage(currentPage - 1);
       else if (e.key === "ArrowRight") goPage(currentPage + 1);
       else if (e.key === "1") setMode("word");
@@ -463,28 +520,63 @@ export function Reader({
     (n) => n.page === currentPage + 1,
   );
 
+  const annotatedPages = annotatedPagesQuery.data?.pages ?? [];
+  const annotatedPageMap = useMemo(
+    () => new Map(annotatedPages.map((p) => [p.page, p.count])),
+    [annotatedPages],
+  );
+
+  const MAX_INK_HISTORY = 50;
+
+  const applyInkChange = (next: InkStroke[]) => {
+    setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), inkStrokes]);
+    setInkRedoStack([]);
+    setConfirmClearInk(false);
+    setInkStrokes(next);
+    inkSaveMutation.mutate({ page: currentPage, strokes: next });
+  };
+
   const commitStroke = (stroke: InkStroke) => {
     const styled: InkStroke = {
       ...stroke,
-      width: isHighlighter ? Math.max(14, inkWidth * 4) : inkWidth,
+      tool: isHighlighter ? "highlighter" : "pen",
+      width: isHighlighter ? Math.max(16, inkWidth * 5) : inkWidth,
       color: isHighlighter ? `${inkColor}36` : inkColor,
     };
-    const next = [...inkStrokes, styled];
-    setInkStrokes(next);
-    inkSaveMutation.mutate({ page: currentPage, strokes: next });
+    applyInkChange([...inkStrokes, styled]);
   };
 
   const eraseStroke = (index: number) => {
-    const next = inkStrokes.filter((_, i) => i !== index);
+    if (index < 0 || index >= inkStrokes.length) return;
+    applyInkChange(inkStrokes.filter((_, i) => i !== index));
+  };
+
+  const undoStroke = () => {
+    if (inkUndoStack.length === 0) return;
+    const prev = inkUndoStack[inkUndoStack.length - 1]!;
+    setInkUndoStack((stack) => stack.slice(0, -1));
+    setInkRedoStack((stack) => [...stack.slice(-(MAX_INK_HISTORY - 1)), inkStrokes]);
+    setConfirmClearInk(false);
+    setInkStrokes(prev);
+    inkSaveMutation.mutate({ page: currentPage, strokes: prev });
+  };
+
+  const redoStroke = () => {
+    if (inkRedoStack.length === 0) return;
+    const next = inkRedoStack[inkRedoStack.length - 1]!;
+    setInkRedoStack((stack) => stack.slice(0, -1));
+    setInkUndoStack((stack) => [...stack.slice(-(MAX_INK_HISTORY - 1)), inkStrokes]);
+    setConfirmClearInk(false);
     setInkStrokes(next);
     inkSaveMutation.mutate({ page: currentPage, strokes: next });
   };
 
-  const undoStroke = () => {
-    if (inkStrokes.length === 0) return;
-    const next = inkStrokes.slice(0, -1);
-    setInkStrokes(next);
-    inkSaveMutation.mutate({ page: currentPage, strokes: next });
+  const clearPageInk = () => {
+    if (inkStrokes.length === 0) {
+      setConfirmClearInk(false);
+      return;
+    }
+    applyInkChange([]);
   };
 
   const nextTheme = () => {
@@ -774,28 +866,87 @@ export function Reader({
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {[1.8, 2.5, 4].map((w) => (
+                  {[1.8, 2.6, 4.2].map((w) => (
                     <button
                       key={w}
                       type="button"
+                      aria-label={`笔迹粗细 ${w}`}
                       onClick={() => setInkWidth(w)}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md border ${
-                        inkWidth === w ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)]"
+                      className={`flex h-7 w-7 items-center justify-center rounded-md border transition-colors ${
+                        inkWidth === w ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-[var(--surface)]"
                       }`}
                     >
-                      <span className="rounded-full bg-[var(--text)]" style={{ width: w * 2.2, height: w * 2.2 }} />
+                      <span className="rounded-full bg-[var(--text)]" style={{ width: w * 2.1, height: w * 2.1 }} />
                     </button>
                   ))}
                 </div>
 
+                {/* Palm rejection toggle (default ON: stylus writes, finger scrolls/zooms) */}
                 <button
                   type="button"
-                  onClick={undoStroke}
-                  disabled={inkStrokes.length === 0}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[var(--dim)] disabled:opacity-40"
+                  onClick={toggleInkPenOnly}
+                  title={inkPenOnly ? "防误触已开启：仅触控笔落笔，手指可正常滑动/缩放" : "防误触已关闭：手指也可直接书写"}
+                  className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+                    inkPenOnly
+                      ? "border-[var(--emerald)]/50 bg-[var(--emerald)]/10 text-[var(--emerald)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:text-[var(--text)]"
+                  }`}
                 >
-                  <Undo2 className="h-3.5 w-3.5" /> 撤销
+                  <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                  {inkPenOnly ? "仅笔尖" : "含手指"}
                 </button>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={undoStroke}
+                    disabled={inkUndoStack.length === 0}
+                    title="撤销 (Ctrl+Z)"
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[var(--dim)] transition-colors hover:text-[var(--text)] disabled:opacity-40"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" aria-hidden="true" /> 撤销
+                  </button>
+                  <button
+                    type="button"
+                    onClick={redoStroke}
+                    disabled={inkRedoStack.length === 0}
+                    title="重做 (Ctrl+Y)"
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[var(--dim)] transition-colors hover:text-[var(--text)] disabled:opacity-40"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" aria-hidden="true" /> 重做
+                  </button>
+                </div>
+
+                {/* Clear page with two-step inline confirmation */}
+                {confirmClearInk ? (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-1">
+                    <span className="font-medium text-[var(--accent)]">清空本页？</span>
+                    <button
+                      type="button"
+                      onClick={clearPageInk}
+                      className="rounded-md bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
+                    >
+                      确认清空
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearInk(false)}
+                      className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--dim)] transition-colors hover:text-[var(--text)]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={inkStrokes.length === 0}
+                    onClick={() => setConfirmClearInk(true)}
+                    title="清空本页全部手写笔迹"
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[var(--dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> 清空
+                  </button>
+                )}
               </div>
             </motion.div>
           )}
@@ -809,18 +960,19 @@ export function Reader({
           {leftTab && (
             <motion.aside
               initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 290, opacity: 1 }}
+              animate={{ width: 318, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={{ type: "spring", stiffness: 320, damping: 32 }}
               className="sticky top-[56px] flex h-[calc(100vh-56px)] shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--surface)]"
             >
-              <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
-                <div className="flex gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]">
+              <div className="flex items-center justify-between gap-1.5 border-b border-[var(--border)] px-2.5 py-2.5">
+                <div className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]">
                   {(
                     [
                       ["toc", "目录", tocItems.length],
                       ["figures", "图表", figures.length],
                       ["refs", "引用", references.length],
+                      ["ink", "笔迹", annotatedPages.length],
                       ["search", "检索", 0],
                     ] as const
                   ).map(([id, label, count]) => (
@@ -831,7 +983,7 @@ export function Reader({
                         setLeftTab(id);
                         if (id === "search") setTimeout(() => searchInputRef.current?.focus(), 40);
                       }}
-                      className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                      className={`shrink-0 rounded-md px-2 py-1 font-medium transition-colors ${
                         leftTab === id
                           ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
                           : "text-[var(--dim)] hover:text-[var(--text)]"
@@ -870,7 +1022,15 @@ export function Reader({
                             }`}
                           >
                             <span className="line-clamp-2">{item.title}</span>
-                            <span className="mono shrink-0 text-[10px] text-[var(--dim)]">p.{item.page + 1}</span>
+                            <span className="mono inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--dim)]">
+                              {annotatedPageMap.has(item.page) && (
+                                <span
+                                  title={`该页有 ${annotatedPageMap.get(item.page)} 笔手写批注`}
+                                  className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                                />
+                              )}
+                              p.{item.page + 1}
+                            </span>
                           </button>
                         </li>
                       ))}
@@ -955,6 +1115,47 @@ export function Reader({
                       ))
                     )}
                   </div>
+                </div>
+              ) : leftTab === "ink" ? (
+                <div className="flex-1 overflow-y-auto overscroll-contain p-3">
+                  {annotatedPages.length === 0 ? (
+                    <p className="py-8 text-center text-xs leading-relaxed text-[var(--dim)]">
+                      尚无手写笔迹
+                      <br />
+                      <span className="text-[11px]">切至顶部「批注」模式即可用笔在原文上圈画书写</span>
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {annotatedPages.map((ap) => {
+                        const secTitle =
+                          [...tocItems].reverse().find((t) => t.page <= ap.page)?.title ?? "正文";
+                        return (
+                          <li key={ap.page}>
+                            <button
+                              type="button"
+                              onClick={() => jumpToPage(ap.page)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                                currentPage === ap.page
+                                  ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                  : "border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--accent)]"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 font-semibold">
+                                  <PenTool className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span className="mono tabular-nums">第 {ap.page + 1} 页</span>
+                                </div>
+                                <p className="mt-0.5 truncate text-[11px] text-[var(--dim)]">{secTitle}</p>
+                              </div>
+                              <span className="mono tabular-nums shrink-0 rounded-md bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--dim)]">
+                                {ap.count} 笔
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-1 flex-col overflow-hidden p-3">
@@ -1085,7 +1286,9 @@ export function Reader({
                           ink={mode === "ink"}
                           inkTool={inkTool}
                           inkColor={isHighlighter ? `${inkColor}36` : inkColor}
-                          inkWidth={isHighlighter ? Math.max(14, inkWidth * 4) : inkWidth}
+                          inkWidth={isHighlighter ? Math.max(16, inkWidth * 5) : inkWidth}
+                          inkIsHighlighter={isHighlighter}
+                          inkPenOnly={inkPenOnly}
                           strokes={inkStrokes}
                           pageNotes={pageNotes}
                           activeNoteId={activeNoteId}

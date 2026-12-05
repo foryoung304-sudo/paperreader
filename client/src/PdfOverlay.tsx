@@ -47,7 +47,15 @@ import {
 } from "./pdfImport";
 import { loadLocalPdfBuffer } from "./localStore";
 import { parseCitationNumbers, type PaperReference } from "./paperIndexes";
-import type { FreeNoteItem, NoteAnchorRect, NoteColor, NoteMarkStyle } from "./api";
+import type {
+  FreeNoteItem,
+  InkPoint,
+  InkStroke,
+  NoteAnchorRect,
+  NoteColor,
+  NoteMarkStyle,
+} from "./api";
+export type { InkStroke };
 
 const NOTE_PALETTE: Record<
   NoteColor,
@@ -234,13 +242,32 @@ interface PageView {
  * user-space coordinates; `width` is the pen width in CSS px at the
  * 100% fit, scaled with the render like everything else on the page.
  */
-export interface InkStroke {
-  color: string;
-  width: number;
-  points: [number, number][];
+export type InkTool = "pen" | "eraser";
+
+/** Round normalized coordinates tightly to keep vector storage compact (4 decimals ≈ 0.1px on a 1000px page). */
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
 }
 
-export type InkTool = "pen" | "eraser";
+/** Distance from point (px, py) to line segment (ax, ay)-(bx, by). */
+function distToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
 
 /** Zoom steps as a multiple of the base fit width. */
 const ZOOM_LEVELS = [0.75, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5];
@@ -257,6 +284,8 @@ export function PdfOverlay({
   inkTool,
   inkColor,
   inkWidth,
+  inkIsHighlighter = false,
+  inkPenOnly = true,
   strokes,
   pageNotes = [],
   activeNoteId,
@@ -284,6 +313,9 @@ export function PdfOverlay({
   inkTool: InkTool;
   inkColor: string;
   inkWidth: number;
+  inkIsHighlighter?: boolean;
+  /** Palm rejection: when true, touch pointers scroll/zoom while pen (and mouse) draws. */
+  inkPenOnly?: boolean;
   strokes: InkStroke[];
   pageNotes?: FreeNoteItem[];
   activeNoteId?: string | null;
@@ -314,10 +346,22 @@ export function PdfOverlay({
   // The stroke currently being drawn, plus the just-committed stroke
   // kept on screen until the saved-strokes prop catches up with it
   // (avoids a one-frame blink between pointer-up and the re-render).
-  const draftRef = useRef<[number, number][] | null>(null);
+  const draftRef = useRef<InkPoint[] | null>(null);
   const ghostRef = useRef<InkStroke | null>(null);
   const strokesRef = useRef<InkStroke[]>(strokes);
   strokesRef.current = strokes;
+  const activePointerIdRef = useRef<number | null>(null);
+  const strokeMetaRef = useRef<{
+    lastTime: number;
+    lastX: number;
+    lastY: number;
+    lastP: number;
+    hasHwPressure: boolean;
+  }>({ lastTime: 0, lastX: 0, lastY: 0, lastP: 0.55, hasHwPressure: false });
+  const inkRef = useRef(ink);
+  inkRef.current = ink;
+  const inkPenOnlyRef = useRef(inkPenOnly);
+  inkPenOnlyRef.current = inkPenOnly;
   const [containerWidth, setContainerWidth] = useState(0);
   const [winSize, setWinSize] = useState(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 0,
@@ -600,10 +644,25 @@ export function PdfOverlay({
   }, [pageView, mode, ink]);
 
   // ---- handwritten ink layer ----
-  // Ink lives on its own canvas above the tap layer. Points are kept
-  // in PDF user-space coordinates and converted through the current
-  // viewport on every draw, so strokes stay glued to the printed
-  // page across zoom steps and rotations.
+  // Ink lives on its own transparent canvas above the PDF page.
+  // New strokes are stored in normalized 0..1 page coordinates `[nx, ny, pressure]`
+  // (legacy strokes without `coordSpace: "norm"` remain readable via convertToViewportPoint).
+  // Drawing writes only to the ink canvas via refs — never triggering PDF re-renders.
+  const projectStrokePoints = (
+    s: InkStroke,
+    viewport: PageViewport,
+  ): { x: number; y: number; p: number }[] => {
+    const isNorm = s.coordSpace === "norm";
+    return s.points.map((pt) => {
+      const p = pt.length >= 3 && typeof pt[2] === "number" ? pt[2] : 0.55;
+      if (isNorm) {
+        return { x: pt[0] * viewport.width, y: pt[1] * viewport.height, p };
+      }
+      const [vx, vy] = viewport.convertToViewportPoint(pt[0], pt[1]);
+      return { x: vx, y: vy, p };
+    });
+  };
+
   const drawInk = () => {
     const canvas = inkCanvasRef.current;
     const pv = pageView;
@@ -617,39 +676,97 @@ export function PdfOverlay({
     if (canvas.height !== h) canvas.height = h;
     ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx2d.clearRect(0, 0, pv.viewport.width, pv.viewport.height);
+
     const drawStroke = (s: InkStroke) => {
       if (s.points.length === 0) return;
-      const lineWidth = Math.max(
-        0.8,
-        (s.width * renderWidth) / Math.max(fitWidth, 1),
-      );
+      const pts = projectStrokePoints(s, pv.viewport);
+      const isNorm = s.coordSpace === "norm";
+      // Normalized strokes scale width directly with current page CSS width (1000px reference);
+      // legacy strokes keep original fitWidth ratio.
+      const baseWidth = isNorm
+        ? Math.max(0.8, (s.width * pv.viewport.width) / 1000)
+        : Math.max(0.8, (s.width * renderWidth) / Math.max(fitWidth, 1));
+      const isHl = s.tool === "highlighter" || (s.color.length === 9 && s.width >= 10);
+
       ctx2d.strokeStyle = s.color;
       ctx2d.fillStyle = s.color;
-      ctx2d.lineWidth = lineWidth;
       ctx2d.lineCap = "round";
       ctx2d.lineJoin = "round";
-      const first = s.points[0]!;
-      if (s.points.length === 1) {
-        const [vx, vy] = pv.viewport.convertToViewportPoint(first[0], first[1]);
+
+      const p0 = pts[0]!;
+      if (pts.length === 1) {
+        const dotR = isHl ? baseWidth / 2 : (baseWidth * (0.45 + 0.95 * p0.p)) / 2;
         ctx2d.beginPath();
-        ctx2d.arc(vx, vy, lineWidth / 2, 0, Math.PI * 2);
+        ctx2d.arc(p0.x, p0.y, Math.max(0.5, dotR), 0, Math.PI * 2);
         ctx2d.fill();
         return;
       }
+
+      // Highlighter: single continuous quadratic Bezier path with uniform width so joints never double-darken
+      if (isHl) {
+        ctx2d.lineWidth = baseWidth;
+        ctx2d.beginPath();
+        ctx2d.moveTo(p0.x, p0.y);
+        if (pts.length === 2) {
+          ctx2d.lineTo(pts[1]!.x, pts[1]!.y);
+        } else {
+          for (let i = 1; i < pts.length - 1; i++) {
+            const cur = pts[i]!;
+            const next = pts[i + 1]!;
+            const mx = (cur.x + next.x) * 0.5;
+            const my = (cur.y + next.y) * 0.5;
+            ctx2d.quadraticCurveTo(cur.x, cur.y, mx, my);
+          }
+          const last = pts[pts.length - 1]!;
+          ctx2d.lineTo(last.x, last.y);
+        }
+        ctx2d.stroke();
+        return;
+      }
+
+      // Pen: smooth variable-width quadratic Bezier segments driven by pressure (or velocity fallback)
+      const widthFor = (p: number) => Math.max(0.6, baseWidth * (0.42 + 1.0 * p));
+      if (pts.length === 2) {
+        const p1 = pts[1]!;
+        ctx2d.lineWidth = widthFor((p0.p + p1.p) * 0.5);
+        ctx2d.beginPath();
+        ctx2d.moveTo(p0.x, p0.y);
+        ctx2d.lineTo(p1.x, p1.y);
+        ctx2d.stroke();
+        return;
+      }
+
+      let prevMx = p0.x;
+      let prevMy = p0.y;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const cur = pts[i]!;
+        const next = pts[i + 1]!;
+        const mx = (cur.x + next.x) * 0.5;
+        const my = (cur.y + next.y) * 0.5;
+        ctx2d.lineWidth = widthFor(cur.p);
+        ctx2d.beginPath();
+        ctx2d.moveTo(prevMx, prevMy);
+        ctx2d.quadraticCurveTo(cur.x, cur.y, mx, my);
+        ctx2d.stroke();
+        prevMx = mx;
+        prevMy = my;
+      }
+      const last = pts[pts.length - 1]!;
+      ctx2d.lineWidth = widthFor(last.p);
       ctx2d.beginPath();
-      s.points.forEach(([x, y], i) => {
-        const [vx, vy] = pv.viewport.convertToViewportPoint(x, y);
-        if (i === 0) ctx2d.moveTo(vx, vy);
-        else ctx2d.lineTo(vx, vy);
-      });
+      ctx2d.moveTo(prevMx, prevMy);
+      ctx2d.lineTo(last.x, last.y);
       ctx2d.stroke();
     };
+
     for (const s of strokesRef.current) drawStroke(s);
     if (ghostRef.current) drawStroke(ghostRef.current);
     if (draftRef.current && draftRef.current.length > 0) {
       drawStroke({
         color: inkColor,
         width: inkWidth,
+        tool: inkIsHighlighter ? "highlighter" : "pen",
+        coordSpace: "norm",
         points: draftRef.current,
       });
     }
@@ -664,67 +781,193 @@ export function PdfOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageView, strokes, renderWidth]);
 
-  const inkPoint = (e: ReactPointerEvent): [number, number] | null => {
+  // Native non-passive touch listener on ink canvas:
+  // Blocks scroll/bounce ONLY when stylus (Apple Pencil / S-Pen) touches down or when palm-rejection is turned off.
+  // Normal finger touches pass straight through for smooth scrolling & two-finger pinch-zoom!
+  useEffect(() => {
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return;
+    const onNativeTouch = (ev: TouchEvent) => {
+      if (!inkRef.current) return;
+      const hasStylus = Array.from(ev.touches).some(
+        (t) => (t as Touch & { touchType?: string }).touchType === "stylus",
+      );
+      if (hasStylus || !inkPenOnlyRef.current) {
+        ev.preventDefault();
+      }
+    };
+    canvas.addEventListener("touchstart", onNativeTouch, { passive: false });
+    canvas.addEventListener("touchmove", onNativeTouch, { passive: false });
+    return () => {
+      canvas.removeEventListener("touchstart", onNativeTouch);
+      canvas.removeEventListener("touchmove", onNativeTouch);
+    };
+  }, [pageView]);
+
+  const toNormInkPoint = (
+    clientX: number,
+    clientY: number,
+    pointerType: string,
+    rawPressure: number,
+    timeStamp: number,
+    isStart: boolean,
+  ): InkPoint | null => {
     const canvas = inkCanvasRef.current;
     if (!canvas || !pageView) return null;
     const rect = canvas.getBoundingClientRect();
-    const [px, py] = pageView.viewport.convertToPdfPoint(
-      e.clientX - rect.left,
-      e.clientY - rect.top,
-    );
-    return [px, py];
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+
+    const meta = strokeMetaRef.current;
+    let p = 0.55;
+    // Detect real hardware pressure (stylus reporting pressure != 0 and != constant 0.5)
+    const hwValid =
+      pointerType === "pen" &&
+      Number.isFinite(rawPressure) &&
+      rawPressure > 0 &&
+      (meta.hasHwPressure || Math.abs(rawPressure - 0.5) > 0.002);
+    if (hwValid) {
+      meta.hasHwPressure = true;
+      const clamped = Math.max(0.12, Math.min(1, rawPressure));
+      p = isStart ? clamped : meta.lastP * 0.35 + clamped * 0.65;
+    } else if (isStart) {
+      p = 0.55;
+    } else {
+      // Smooth velocity-based fallback when hardware pressure is unavailable (mouse / passive stylus)
+      const dt = Math.max(4, timeStamp - meta.lastTime);
+      const distPx = Math.hypot((nx - meta.lastX) * rect.width, (ny - meta.lastY) * rect.height);
+      const speed = distPx / dt; // px/ms
+      const velP = Math.max(0.25, Math.min(0.82, 0.75 - speed * 0.28));
+      p = meta.lastP * 0.72 + velP * 0.28;
+    }
+
+    meta.lastTime = timeStamp;
+    meta.lastX = nx;
+    meta.lastY = ny;
+    meta.lastP = p;
+    return [round4(nx), round4(ny), round3(p)];
   };
 
-  const eraseAt = (pos: [number, number]) => {
+  const eraseAtViewport = (vx: number, vy: number) => {
     if (!pageView) return;
-    const scaleNow = pageView.viewport.scale;
-    const threshold = 16 / scaleNow + 4;
     const list = strokesRef.current;
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i]!;
-      const hit = s.points.some(
-        ([x, y]) =>
-          Math.hypot(x - pos[0], y - pos[1]) <=
-          threshold + s.width / scaleNow,
-      );
-      if (hit) {
-        onEraseStroke(i);
-        return;
+      if (s.points.length === 0) continue;
+      const pts = projectStrokePoints(s, pageView.viewport);
+      const strokeW =
+        s.coordSpace === "norm"
+          ? (s.width * pageView.viewport.width) / 1000
+          : (s.width * renderWidth) / Math.max(fitWidth, 1);
+      const hitRadius = Math.max(14, strokeW * 0.6 + 10);
+      if (pts.length === 1) {
+        if (Math.hypot(pts[0]!.x - vx, pts[0]!.y - vy) <= hitRadius) {
+          onEraseStroke(i);
+          return;
+        }
+        continue;
+      }
+      for (let j = 0; j < pts.length - 1; j++) {
+        const a = pts[j]!;
+        const b = pts[j + 1]!;
+        if (distToSegment(vx, vy, a.x, a.y, b.x, b.y) <= hitRadius) {
+          onEraseStroke(i);
+          return;
+        }
       }
     }
   };
 
   const onInkPointerDown = (e: ReactPointerEvent) => {
     if (!ink || !pageView) return;
-    const pos = inkPoint(e);
-    if (!pos) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // Palm & finger rejection: in pen-only mode, touch pointers never draw so finger scrolling/pinching works naturally
+    if (inkPenOnly && e.pointerType === "touch") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    // Ignore secondary pointers while a stylus stroke is already in progress
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
+
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+
     if (inkTool === "eraser") {
-      eraseAt(pos);
+      eraseAtViewport(e.clientX - rect.left, e.clientY - rect.top);
       return;
     }
-    draftRef.current = [pos];
+
+    strokeMetaRef.current = {
+      lastTime: e.timeStamp,
+      lastX: 0,
+      lastY: 0,
+      lastP: 0.55,
+      hasHwPressure: false,
+    };
+    const pt = toNormInkPoint(e.clientX, e.clientY, e.pointerType, e.pressure, e.timeStamp, true);
+    if (!pt) return;
+    draftRef.current = [pt];
     drawInk();
   };
 
   const onInkPointerMove = (e: ReactPointerEvent) => {
-    if (!ink || e.buttons === 0) return;
-    const pos = inkPoint(e);
-    if (!pos) return;
+    if (!ink || !pageView) return;
+    if (inkPenOnly && e.pointerType === "touch") return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    if (e.buttons === 0 && e.pointerType !== "pen") return;
+
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+
+    // Use high-frequency coalesced samples when available (120Hz Apple Pencil / S-Pen)
+    const native = e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] };
+    const samples =
+      typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : [];
+    const events: { clientX: number; clientY: number; pressure: number; timeStamp: number }[] =
+      samples.length > 0 ? samples : [e];
+
     if (inkTool === "eraser") {
-      eraseAt(pos);
+      for (const ev of events) {
+        eraseAtViewport(ev.clientX - rect.left, ev.clientY - rect.top);
+      }
       return;
     }
+
     const draft = draftRef.current;
-    if (!draft) return;
-    const last = draft[draft.length - 1]!;
-    if (Math.hypot(pos[0] - last[0], pos[1] - last[1]) < 0.7) return;
-    draft.push(pos);
-    if (draft.length > 4000) draft.splice(0, draft.length - 4000);
-    drawInk();
+    if (!draft || draft.length === 0) return;
+
+    let pushed = false;
+    for (const ev of events) {
+      const pt = toNormInkPoint(
+        ev.clientX,
+        ev.clientY,
+        e.pointerType,
+        ev.pressure,
+        ev.timeStamp,
+        false,
+      );
+      if (!pt) continue;
+      const last = draft[draft.length - 1]!;
+      const distPx = Math.hypot((pt[0] - last[0]) * rect.width, (pt[1] - last[1]) * rect.height);
+      if (distPx < 1.3) continue;
+      draft.push(pt);
+      pushed = true;
+    }
+    if (draft.length > 3500) draft.splice(0, draft.length - 3500);
+    if (pushed) drawInk();
   };
 
-  const endInkStroke = () => {
+  const endInkStroke = (e?: ReactPointerEvent) => {
+    if (e && activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+      return;
+    }
+    activePointerIdRef.current = null;
     if (inkTool === "eraser") return;
     const draft = draftRef.current;
     draftRef.current = null;
@@ -732,7 +975,13 @@ export function PdfOverlay({
       drawInk();
       return;
     }
-    const stroke: InkStroke = { color: inkColor, width: inkWidth, points: draft };
+    const stroke: InkStroke = {
+      color: inkColor,
+      width: inkWidth,
+      tool: inkIsHighlighter ? "highlighter" : "pen",
+      coordSpace: "norm",
+      points: draft,
+    };
     ghostRef.current = stroke;
     drawInk();
     onCommitStroke(stroke);
@@ -1050,7 +1299,7 @@ export function PdfOverlay({
             className="absolute inset-0 h-full w-full"
             style={{
               mixBlendMode: "multiply",
-              touchAction: ink ? "none" : undefined,
+              touchAction: ink ? (inkPenOnly ? "pan-x pan-y pinch-zoom" : "none") : undefined,
               pointerEvents: ink ? "auto" : "none",
               cursor: ink
                 ? inkTool === "eraser"
@@ -1060,8 +1309,8 @@ export function PdfOverlay({
             }}
             onPointerDown={onInkPointerDown}
             onPointerMove={onInkPointerMove}
-            onPointerUp={endInkStroke}
-            onPointerCancel={endInkStroke}
+            onPointerUp={(e) => endInkStroke(e)}
+            onPointerCancel={(e) => endInkStroke(e)}
           />
         )}
         {/* Interactive Margin Anchor Pins & Floating Marginalia Card */}

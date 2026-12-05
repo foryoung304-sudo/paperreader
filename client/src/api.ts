@@ -268,11 +268,27 @@ export interface ChatMessage {
   created_at: number;
 }
 
+/**
+ * Single point in an ink stroke:
+ * - v2 normalized (`coordSpace === "norm"`): `[nx, ny, pressure]` with `nx, ny ∈ [0, 1]`
+ *   relative to page width/height (top-left origin) and `pressure ∈ [0, 1]`.
+ * - v1 legacy (`coordSpace !== "norm"`): `[px, py]` in PDF user space (bottom-left origin).
+ */
+export type InkPoint = [number, number] | [number, number, number];
+
 export interface InkStroke {
   color: string;
+  /** Base stroke width in CSS px at 1000px reference page width (scales proportionally with zoom). */
   width: number;
   opacity?: number;
-  points: [number, number][];
+  tool?: "pen" | "highlighter";
+  coordSpace?: "norm" | "pdf";
+  points: InkPoint[];
+}
+
+export interface AnnotatedPageSummary {
+  page: number; // 0-indexed
+  count: number;
 }
 
 export interface AnalyticsData {
@@ -541,6 +557,7 @@ const serverApi = {
       method: "POST",
       body: JSON.stringify({ strokes }),
     }),
+  listAnnotatedPages: (paperId: number) => localStore.listAnnotatedPages(paperId),
 
   getPageTranslation: (paperId: number, page: number, scope?: string) =>
     localStore.getPageTranslation(paperId, page, scope),
@@ -841,6 +858,7 @@ const standaloneApi: typeof serverApi = {
 
   getAnnotations: (paperId, page) => localStore.getAnnotations(paperId, page),
   saveAnnotations: (paperId, page, strokes) => localStore.saveAnnotations(paperId, page, strokes),
+  listAnnotatedPages: (paperId) => localStore.listAnnotatedPages(paperId),
 
   getPageTranslation: (paperId, page, scope) => serverApi.getPageTranslation(paperId, page, scope),
   translatePage: (paperId, page, opts) => serverApi.translatePage(paperId, page, opts),

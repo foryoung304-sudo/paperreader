@@ -1,5 +1,6 @@
 import type {
   AnalyticsData,
+  AnnotatedPageSummary,
   AppSettings,
   ChatMessage,
   Followup,
@@ -427,6 +428,14 @@ export const localStore = {
       return firstPageSig.length > 0 && pSig === firstPageSig;
     });
     if (existing) {
+      // If paper metadata/notes/ink were restored from JSON backup (hasPdf: false),
+      // re-attach the dropped PDF binary to the existing paper ID so all strokes & notes reappear!
+      if (!existing.hasPdf && payload.pdfBase64) {
+        const buf = base64ToArrayBuffer(payload.pdfBase64);
+        await idbPut("pdfs", existing.id, buf);
+        existing.hasPdf = true;
+        await writeSnapshot(snap);
+      }
       return { id: existing.id, duplicate: true };
     }
 
@@ -550,9 +559,29 @@ export const localStore = {
 
   async saveAnnotations(paperId: number, page: number, strokes: InkStroke[]): Promise<{ ok: boolean }> {
     const snap = await readSnapshot();
-    snap.annotations[`${paperId}:${page}`] = strokes;
+    const key = `${paperId}:${page}`;
+    if (strokes.length === 0) {
+      delete snap.annotations[key];
+    } else {
+      snap.annotations[key] = strokes;
+    }
     await writeSnapshot(snap);
     return { ok: true };
+  },
+
+  async listAnnotatedPages(paperId: number): Promise<{ pages: AnnotatedPageSummary[] }> {
+    const snap = await readSnapshot();
+    const prefix = `${paperId}:`;
+    const pages: AnnotatedPageSummary[] = [];
+    for (const [k, strokes] of Object.entries(snap.annotations ?? {})) {
+      if (!k.startsWith(prefix) || !Array.isArray(strokes) || strokes.length === 0) continue;
+      const page = Number(k.slice(prefix.length));
+      if (Number.isInteger(page) && page >= 0) {
+        pages.push({ page, count: strokes.length });
+      }
+    }
+    pages.sort((a, b) => a.page - b.page);
+    return { pages };
   },
 
   async getPageTranslation(
@@ -1667,7 +1696,8 @@ export const localStore = {
     const settings = loadLocalSettings();
     return JSON.stringify(
       {
-        version: 1,
+        version: 2,
+        inkSchemaVersion: 2,
         exportedAt: new Date().toISOString(),
         settings: { ...settings, apiKey: "" }, // do not leak raw API key in backup file
         snapshot: snap,
@@ -1677,18 +1707,58 @@ export const localStore = {
     );
   },
 
-  async importBackupJson(jsonText: string): Promise<{ papers: number; vocab: number }> {
-    const parsed = JSON.parse(jsonText) as { snapshot?: Partial<StoreSnapshot> };
+  async importBackupJson(
+    jsonText: string,
+  ): Promise<{ papers: number; vocab: number; annotatedPages: number; backupVersion: number }> {
+    const parsed = JSON.parse(jsonText) as {
+      version?: number;
+      snapshot?: Partial<StoreSnapshot>;
+    };
     if (!parsed.snapshot || !Array.isArray(parsed.snapshot.papers)) {
       throw new Error("备份文件格式无效");
     }
+    const backupVersion = typeof parsed.version === "number" ? parsed.version : 1;
+
+    // Sanitize annotations for full backward compatibility with v1 backups (which may omit `annotations`
+    // or contain legacy PDF-user-space `[x, y]` strokes) and v2 backups (`coordSpace: "norm"` `[x, y, p]`).
+    const cleanAnnotations: Record<string, InkStroke[]> = {};
+    const rawAnn = parsed.snapshot.annotations;
+    if (rawAnn && typeof rawAnn === "object") {
+      for (const [k, list] of Object.entries(rawAnn)) {
+        if (!Array.isArray(list)) continue;
+        const valid = list.filter(
+          (s): s is InkStroke =>
+            Boolean(s) &&
+            typeof s.color === "string" &&
+            typeof s.width === "number" &&
+            Array.isArray(s.points) &&
+            s.points.length > 0,
+        );
+        if (valid.length > 0) cleanAnnotations[k] = valid;
+      }
+    }
+
     const merged: StoreSnapshot = {
       ...defaultSnapshot(),
       ...parsed.snapshot,
+      annotations: cleanAnnotations,
     };
-    // Imported JSON backups do not contain raw PDF binaries unless re-imported
-    merged.papers = merged.papers.map((p) => ({ ...p, hasPdf: false }));
+
+    // Preserve hasPdf = true if the PDF binary already exists in this browser's IndexedDB store;
+    // otherwise mark false until user re-drops the PDF (which auto-relinks to the same paper ID).
+    const papersWithPdfCheck = await Promise.all(
+      merged.papers.map(async (p) => {
+        const existingBuf = await idbGet<ArrayBuffer>("pdfs", p.id).catch(() => undefined);
+        return { ...p, hasPdf: Boolean(existingBuf) };
+      }),
+    );
+    merged.papers = papersWithPdfCheck;
     await writeSnapshot(merged);
-    return { papers: merged.papers.length, vocab: merged.vocab.length };
+    return {
+      papers: merged.papers.length,
+      vocab: merged.vocab.length,
+      annotatedPages: Object.keys(cleanAnnotations).length,
+      backupVersion,
+    };
   },
 };

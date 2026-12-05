@@ -228,7 +228,10 @@ export function SettingsModal({
                           try {
                             const text = await f.text();
                             const r = await api.importBackup(text);
-                            setBackupMsg(`已恢复 ${r.papers} 篇论文记录与 ${r.vocab} 个生词，刷新页面生效。`);
+                            const inkText = r.annotatedPages > 0 ? `、${r.annotatedPages} 页手写笔迹` : "";
+                            setBackupMsg(
+                              `已恢复 ${r.papers} 篇论文记录、${r.vocab} 个生词${inkText}（v${r.backupVersion}），刷新页面生效。`,
+                            );
                           } catch (err) {
                             setBackupMsg(err instanceof Error ? err.message : "导入失败");
                           }
