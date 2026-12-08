@@ -444,6 +444,12 @@ export function Reader({
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const annotatedPages = annotatedPagesQuery.data?.pages ?? [];
+  const annotatedPageMap = useMemo(
+    () => new Map(annotatedPages.map((p) => [p.page, p.count])),
+    [annotatedPages],
+  );
+
   if (paperQuery.isPending) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-sm text-[var(--dim)]">
@@ -520,12 +526,6 @@ export function Reader({
 
   const pageNotes = (notesQuery.data?.notes.freeNotes ?? []).filter(
     (n) => n.page === currentPage + 1,
-  );
-
-  const annotatedPages = annotatedPagesQuery.data?.pages ?? [];
-  const annotatedPageMap = useMemo(
-    () => new Map(annotatedPages.map((p) => [p.page, p.count])),
-    [annotatedPages],
   );
 
   const MAX_INK_HISTORY = 50;
