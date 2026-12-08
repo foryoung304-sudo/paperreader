@@ -11,6 +11,7 @@ import {
   localExplainSentence,
   localGenerateGuideChunk,
   localGenerateOverview,
+  localLookupTerm,
   localLookupWord,
   localTranslatePageBlocks,
   localTranslateSingleBlock,
@@ -232,12 +233,25 @@ export interface WordEntry {
   memoryTip: string;
 }
 
+export interface TermEntry {
+  term: string;
+  zhName: string;
+  domain: string;
+  definition: string;
+  intuition: string;
+  contextRole: string;
+  formulaHint?: string;
+  relatedTerms: string[];
+}
+
 export interface VocabEntry extends WordEntry {
   id: number;
   sentence: string;
   paperId: number | null;
   paperTitle: string;
   status: "learning" | "known";
+  kind?: "word" | "term";
+  termMeta?: TermEntry;
   createdAt: string;
 }
 
@@ -507,6 +521,17 @@ const serverApi = {
       body: JSON.stringify({ word, sentence }),
     });
   },
+  lookupTerm: (
+    term: string,
+    sentence: string,
+    ctx?: { paperId?: number; page?: number; paperTitle?: string },
+  ) => {
+    void localStore.logWordLookup(term, ctx);
+    return req<{ entry: TermEntry; cached: boolean }>("/api/term/lookup", {
+      method: "POST",
+      body: JSON.stringify({ term, sentence, paperTitle: ctx?.paperTitle }),
+    });
+  },
   explainSentence: (paperId: number, sentence: string, pageContext: string, page?: number) => {
     void logLocalActivity("sentence", 1, { paperId, page });
     return req<{ explanation: SentenceExplanation; followups: Followup[]; sentenceHash: string }>("/api/sentence/explain", {
@@ -687,7 +712,14 @@ const serverApi = {
 
   listVocab: (status: "all" | "learning" | "known" = "all") =>
     req<{ entries: VocabEntry[] }>(`/api/vocab?status=${status}`),
-  saveVocab: (payload: { entry: WordEntry; sentence: string; paperId?: number; paperTitle: string }) =>
+  saveVocab: (payload: {
+    entry: WordEntry;
+    sentence: string;
+    paperId?: number;
+    paperTitle: string;
+    kind?: "word" | "term";
+    termMeta?: TermEntry;
+  }) =>
     req<{ id: number; alreadySaved: boolean }>("/api/vocab", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -768,6 +800,25 @@ const standaloneApi: typeof serverApi = {
       await localStore.setCachedWord(word, sentence, entry, ctx);
     } else {
       await localStore.logWordLookup(entry.word || word, ctx);
+    }
+    return { entry, cached: false };
+  },
+  lookupTerm: async (term, sentence, ctx) => {
+    const clean = term.trim().replace(/\s+/g, " ");
+    const aiReady = isLocalAIConfigured(loadLocalSettings());
+    const cached = await localStore.getCachedTerm(clean, sentence);
+    const isStaleFallback =
+      cached &&
+      (cached.contextRole.includes("AI 设置") || cached.definition.includes("离线"));
+    if (cached && (!aiReady || !isStaleFallback)) {
+      await localStore.logWordLookup(cached.term || clean, ctx);
+      return { entry: cached, cached: true };
+    }
+    const entry = await localLookupTerm(clean, sentence, ctx?.paperTitle);
+    if (aiReady) {
+      await localStore.setCachedTerm(clean, sentence, entry, ctx);
+    } else {
+      await localStore.logWordLookup(entry.term || clean, ctx);
     }
     return { entry, cached: false };
   },

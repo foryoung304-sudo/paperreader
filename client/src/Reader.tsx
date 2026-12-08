@@ -15,6 +15,7 @@ import {
   Eraser,
   Eye,
   FileEdit,
+  GraduationCap,
   Hand,
   Highlighter,
   Languages,
@@ -60,6 +61,7 @@ import { extractFigures, extractReferences } from "./paperIndexes";
 
 type PanelState =
   | { kind: "word"; word: string; sentence: string }
+  | { kind: "term"; term: string; sentence: string }
   | { kind: "sentence"; sentence: string }
   | { kind: "ask"; prefill?: { mode: AskMode; text: string } }
   | { kind: "notes" }
@@ -731,6 +733,25 @@ export function Reader({
 
             <button
               type="button"
+              onClick={() =>
+                setPanel(
+                  panel?.kind === "term"
+                    ? null
+                    : { kind: "term", term: "", sentence: lastSentence ?? "" },
+                )
+              }
+              title="直接查询科研专业术语或缩写"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                panel?.kind === "term"
+                  ? "border-[var(--accent2)] bg-[var(--accent2)] text-white"
+                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent2)]"
+              }`}
+            >
+              <GraduationCap className="h-3.5 w-3.5" /> 术语
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPanel(panel?.kind === "ask" ? null : { kind: "ask" })}
               className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                 panel?.kind === "ask"
@@ -1309,6 +1330,10 @@ export function Reader({
                             setActiveNoteId(noteId);
                             setPanel({ kind: "notes" });
                           }}
+                          onLookupTerm={(term, sentence) => {
+                            setLastSentence(sentence);
+                            setPanel({ kind: "term", term, sentence });
+                          }}
                           onAskSelection={(text) => {
                             setLastSentence(text);
                             setPanel({
@@ -1508,7 +1533,27 @@ export function Reader({
                   savedWords={savedWords}
                   onClose={() => setPanel(null)}
                   onExplainSentence={() => setPanel({ kind: "sentence", sentence: panel.sentence })}
+                  onLookupAsTerm={(term) => setPanel({ kind: "term", term, sentence: panel.sentence })}
                   onQuoteToNote={() => sendQuoteToNotes(panel.sentence)}
+                />
+              )}
+              {panel.kind === "term" && (
+                <TermPanel
+                  term={panel.term}
+                  sentence={panel.sentence}
+                  paper={paper}
+                  currentPage={currentPage}
+                  savedWords={savedWords}
+                  onClose={() => setPanel(null)}
+                  onSelectTerm={(nextTerm) =>
+                    setPanel({ kind: "term", term: nextTerm, sentence: panel.sentence })
+                  }
+                  onExplainSentence={() =>
+                    panel.sentence ? setPanel({ kind: "sentence", sentence: panel.sentence }) : undefined
+                  }
+                  onQuoteToNote={() =>
+                    panel.sentence ? sendQuoteToNotes(panel.sentence) : undefined
+                  }
                 />
               )}
               {panel.kind === "sentence" && (
@@ -1519,6 +1564,7 @@ export function Reader({
                   sentence={panel.sentence}
                   pageContext={pageText}
                   sparringMode={sparringMode}
+                  onLookupTerm={(term) => setPanel({ kind: "term", term, sentence: panel.sentence })}
                   onQuoteToNote={() => sendQuoteToNotes(panel.sentence)}
                   onClose={() => setPanel(null)}
                 />
@@ -1588,6 +1634,7 @@ function WordPanel({
   savedWords,
   onClose,
   onExplainSentence,
+  onLookupAsTerm,
   onQuoteToNote,
 }: {
   word: string;
@@ -1597,6 +1644,7 @@ function WordPanel({
   savedWords: Set<string>;
   onClose: () => void;
   onExplainSentence: () => void;
+  onLookupAsTerm: (term: string) => void;
   onQuoteToNote: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -1638,7 +1686,16 @@ function WordPanel({
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
-        <span className="text-xs font-semibold text-[var(--accent)]">查词</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold text-[var(--accent)]">查词</span>
+          <button
+            type="button"
+            onClick={() => onLookupAsTerm(word)}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--accent2)]/35 bg-[var(--accent2-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent2)] transition hover:bg-[var(--accent2)] hover:text-white"
+          >
+            <GraduationCap className="h-3 w-3" /> 按术语深查
+          </button>
+        </div>
         <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--dim)] hover:bg-[var(--bg-subtle)]">
           <X className="h-4 w-4" />
         </button>
@@ -1746,12 +1803,291 @@ function WordPanel({
   );
 }
 
+function TermPanel({
+  term,
+  sentence,
+  paper,
+  currentPage,
+  savedWords,
+  onClose,
+  onSelectTerm,
+  onExplainSentence,
+  onQuoteToNote,
+}: {
+  term: string;
+  sentence: string;
+  paper: PaperDetail;
+  currentPage: number;
+  savedWords: Set<string>;
+  onClose: () => void;
+  onSelectTerm: (nextTerm: string) => void;
+  onExplainSentence: () => void;
+  onQuoteToNote: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState(term);
+  const [copiedSent, setCopiedSent] = useState(false);
+
+  useEffect(() => {
+    setDraft(term);
+    setCopiedSent(false);
+  }, [term]);
+
+  const cleanTerm = term.trim().replace(/\s+/g, " ");
+
+  const lookup = useQuery({
+    queryKey: ["term", cleanTerm.toLowerCase(), sentence],
+    enabled: cleanTerm.length > 0,
+    queryFn: async () => {
+      const res = await api.lookupTerm(cleanTerm, sentence, {
+        paperId: paper.id,
+        page: currentPage,
+        paperTitle: paper.title,
+      });
+      queryClient.invalidateQueries({ queryKey: ["insights"] });
+      return res;
+    },
+  });
+
+  const resolvedTerm = (lookup.data?.entry.term ?? cleanTerm).toLowerCase();
+  const savedInVocab =
+    (cleanTerm !== "" && savedWords.has(cleanTerm.toLowerCase())) ||
+    (resolvedTerm !== "" && savedWords.has(resolvedTerm));
+
+  const saveMutation = useMutation({
+    mutationFn: (targetKey: string) => {
+      const t = lookup.data!.entry;
+      return api
+        .saveVocab({
+          entry: {
+            word: t.term,
+            phonetic: t.domain,
+            partOfSpeech: "术语",
+            commonMeanings: [t.zhName],
+            contextMeaning: t.contextRole,
+            memoryTip: t.intuition || t.definition,
+          },
+          sentence: sentence || t.definition,
+          paperId: paper.id,
+          paperTitle: paper.title,
+          kind: "term",
+          termMeta: t,
+        })
+        .then((r) => ({ ...r, targetKey }));
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["vocab"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+    },
+  });
+
+  useEffect(() => {
+    saveMutation.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanTerm, sentence]);
+
+  const isSaved = savedInVocab || (saveMutation.isSuccess && saveMutation.variables === resolvedTerm);
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent2)]">
+          <GraduationCap className="h-3.5 w-3.5" /> 查术语
+        </span>
+        <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--dim)] hover:bg-[var(--bg-subtle)]">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Direct Term Search Input */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const next = draft.trim().replace(/\s+/g, " ");
+          if (next) onSelectTerm(next);
+        }}
+        className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]/60 px-4 py-2.5"
+      >
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--dim)]" />
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="输入专业术语或缩写，如 Differential Privacy / IB…"
+            className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 pr-3 pl-8 text-xs outline-none focus:border-[var(--accent2)]"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={!draft.trim()}
+          className="rounded-xl bg-[var(--accent2)] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-40"
+        >
+          查询
+        </button>
+      </form>
+
+      <div className="flex-1 space-y-4 overflow-y-auto p-5">
+        {!cleanTerm ? (
+          <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-subtle)]/50 p-5 text-xs leading-relaxed text-[var(--dim)]">
+            <p className="font-semibold text-[var(--text)]">两种方式直接查科研术语：</p>
+            <ul className="mt-2 list-disc space-y-1 pl-4">
+              <li>在上方输入框直接输入任意多词术语或缩写（如 <span className="mono text-[var(--text)]">Information Bottleneck</span>、<span className="mono text-[var(--text)]">ELBO</span>）</li>
+              <li>切换到顶部「划选」模式，在 PDF 中拖选多词术语，点击浮动栏「查术语」</li>
+              <li>在「句解」面板点击任意识别出的「术语与符号」标签</li>
+            </ul>
+          </div>
+        ) : lookup.isPending ? (
+          <div className="flex items-center gap-2 py-10 text-sm text-[var(--dim)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent2)]" /> 解析术语「{cleanTerm}」…
+          </div>
+        ) : lookup.data ? (
+          <>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-[var(--accent2-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent2)]">
+                  {lookup.data.entry.domain}
+                </span>
+                {lookup.data.cached && (
+                  <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] text-[var(--dim)]">
+                    已缓存
+                  </span>
+                )}
+              </div>
+              <h2 className="serif-en mt-2 text-2xl font-bold leading-snug">{lookup.data.entry.term}</h2>
+              <p className="mt-1 text-base font-semibold text-[var(--accent)]">{lookup.data.entry.zhName}</p>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-4">
+              <div className="text-[11px] font-semibold text-[var(--dim)]">学术定义</div>
+              <div className="mt-1.5 text-sm leading-relaxed">
+                <MathText text={lookup.data.entry.definition} />
+              </div>
+            </div>
+
+            {lookup.data.entry.intuition && (
+              <div className="rounded-2xl border border-[var(--accent2)]/25 bg-[var(--accent2-soft)] p-4">
+                <div className="text-[11px] font-semibold text-[var(--accent2)]">大白话直觉</div>
+                <div className="mt-1 text-sm leading-relaxed text-[var(--text)]">
+                  <MathText text={lookup.data.entry.intuition} />
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] p-4">
+              <div className="text-[11px] font-semibold text-[var(--accent)]">在本文 / 当前句中的作用</div>
+              <div className="mt-1 text-sm leading-relaxed">
+                <MathText text={lookup.data.entry.contextRole} />
+              </div>
+            </div>
+
+            {lookup.data.entry.formulaHint && (
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-subtle)] p-4">
+                <div className="text-[11px] font-semibold text-[var(--dim)]">核心公式</div>
+                <div className="mt-2 overflow-x-auto text-sm">
+                  <MathText text={lookup.data.entry.formulaHint} />
+                </div>
+              </div>
+            )}
+
+            {lookup.data.entry.relatedTerms.length > 0 && (
+              <div>
+                <div className="text-[11px] font-semibold text-[var(--dim)]">关联 / 对比术语（点击连环查）</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {lookup.data.entry.relatedTerms.map((rt) => (
+                    <button
+                      key={rt}
+                      type="button"
+                      onClick={() => onSelectTerm(rt)}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] transition hover:border-[var(--accent2)] hover:text-[var(--accent2)]"
+                    >
+                      {rt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sentence && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--dim)]">
+                  <span>所在原句</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(sentence);
+                        setCopiedSent(true);
+                        setTimeout(() => setCopiedSent(false), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--surface)] px-2 py-0.5 text-[10px] hover:text-[var(--text)]"
+                    >
+                      {copiedSent ? <Check className="h-3 w-3 text-[var(--emerald)]" /> : <Copy className="h-3 w-3" />}
+                      {copiedSent ? "已复制" : "复制"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onQuoteToNote}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--emerald-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--emerald)] hover:bg-[var(--emerald)] hover:text-white"
+                    >
+                      <Quote className="h-3 w-3" /> 引用到笔记
+                    </button>
+                  </div>
+                </div>
+                <p className="serif-en mt-1.5 select-text text-xs italic leading-relaxed">{sentence}</p>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-[var(--accent)]">
+            {lookup.error instanceof Error ? lookup.error.message : "查询失败，请检查 AI 设置。"}
+          </p>
+        )}
+      </div>
+
+      {lookup.data && (
+        <div className="flex items-center gap-2 border-t border-[var(--border)] p-4">
+          <button
+            type="button"
+            disabled={isSaved || saveMutation.isPending}
+            onClick={() => saveMutation.mutate(resolvedTerm)}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+              isSaved
+                ? "bg-[var(--emerald-soft)] text-[var(--emerald)]"
+                : "bg-[var(--accent2)] text-white hover:opacity-90"
+            }`}
+          >
+            {isSaved ? (
+              <>
+                <BookmarkCheck className="h-4 w-4" /> 已收入术语本
+              </>
+            ) : (
+              <>
+                <BookmarkPlus className="h-4 w-4" /> 存入术语本
+              </>
+            )}
+          </button>
+          {sentence && (
+            <button
+              type="button"
+              onClick={onExplainSentence}
+              className="rounded-xl border border-[var(--border)] px-3.5 py-2.5 text-xs font-medium hover:border-[var(--accent2)]"
+            >
+              查看句解
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SentencePanel({
   paper,
   currentPage,
   sentence,
   pageContext,
   sparringMode,
+  onLookupTerm,
   onQuoteToNote,
   onClose,
 }: {
@@ -1760,6 +2096,7 @@ function SentencePanel({
   sentence: string;
   pageContext: string;
   sparringMode: boolean;
+  onLookupTerm: (term: string) => void;
   onQuoteToNote: () => void;
   onClose: () => void;
 }) {
@@ -1865,14 +2202,21 @@ function SentencePanel({
 
             {query.data.explanation.terms.length > 0 && (
               <div>
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">术语与符号</h3>
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">
+                  术语与符号（点击深查）
+                </h3>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {query.data.explanation.terms.map((t, i) => (
-                    <div key={i} className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs">
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => onLookupTerm(t.term)}
+                      className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-1.5 text-left text-xs transition hover:border-[var(--accent2)] hover:bg-[var(--accent2-soft)]"
+                    >
                       <span className="font-semibold text-[var(--accent2)]">{t.term}</span>
                       <span className="mx-1 text-[var(--dim)]">→</span>
                       <span>{t.meaning}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>

@@ -9,6 +9,17 @@ export interface WordEntry {
   memoryTip: string;
 }
 
+export interface TermEntry {
+  term: string;
+  zhName: string;
+  domain: string;
+  definition: string;
+  intuition: string;
+  contextRole: string;
+  formulaHint?: string;
+  relatedTerms: string[];
+}
+
 export interface SentenceExplanation {
   translation: string;
   plainExplanation: string;
@@ -372,6 +383,63 @@ export async function aiLookupWord(word: string, sentence: string): Promise<Word
     commonMeanings: ["离线内置词库暂未收录该词"],
     contextMeaning: "请在右上角「AI 设置」填入 DeepSeek / Gemini / OpenAI 或本地 Ollama 地址以解锁全量学术语境查词。",
     memoryTip: "配置好 AI 后，查过的词会自动缓存在本地 SQLite，重复点击零延迟。",
+  };
+}
+
+export async function aiLookupTerm(
+  term: string,
+  sentence: string,
+  paperTitle?: string,
+): Promise<TermEntry> {
+  const clean = term.trim().replace(/\s+/g, " ");
+  const settings = loadSettings();
+
+  if (hasConfiguredAI(settings)) {
+    const raw = await callLLM(
+      [
+        {
+          role: "system",
+          content: `你是资深科研论文术语词典助手，擅长电子信息、人工智能、通信、隐私安全、数学与计算机等学科。
+请针对用户选中的英文专业术语/短语/缩写，结合所在原句与论文标题，严格返回 JSON 对象，字段如下：
+- term: 规范英文术语（若输入是缩写如 IB/DP/ELBO，请尽量展开为 "Full Name (ABBR)"）
+- zhName: 中文标准学术译名（简洁准确，2-12字）
+- domain: 所属学科或子领域标签（如 "信息论 / 表征学习"）
+- definition: 一句话学术定义（严谨准确，30-70字）
+- intuition: 大白话直觉或类比解释（帮研究者秒懂核心思想，30-70字）
+- contextRole: 结合所给原句与论文主题，说明该术语在当前语境中的具体作用（1-2句话）
+- formulaHint: 可选核心公式字符串（使用规范 $...$ LaTeX，若该术语无标志性公式则返回空字符串 ""）
+- relatedTerms: 字符串数组，2-3个高度相关或常拿来对比的英文专业术语`,
+        },
+        {
+          role: "user",
+          content: `术语：${clean}${paperTitle ? `\n论文：《${paperTitle}》` : ""}${sentence ? `\n所在原句：${sentence}` : ""}`,
+        },
+      ],
+      { jsonMode: true, temperature: 0.2 },
+    );
+    const parsed = parseJsonFromLLM<Partial<TermEntry>>(raw);
+    return {
+      term: parsed.term?.trim() || clean,
+      zhName: parsed.zhName?.trim() || "专业术语",
+      domain: parsed.domain?.trim() || "学术术语",
+      definition: parsed.definition?.trim() || "暂无定义。",
+      intuition: parsed.intuition?.trim() || "",
+      contextRole: parsed.contextRole?.trim() || "请结合所在段落上下文理解其作用。",
+      formulaHint: parsed.formulaHint?.trim() || undefined,
+      relatedTerms: Array.isArray(parsed.relatedTerms)
+        ? parsed.relatedTerms.map((x) => String(x).trim()).filter(Boolean).slice(0, 4)
+        : [],
+    };
+  }
+
+  return {
+    term: clean,
+    zhName: "离线模式未收录",
+    domain: "未配置 AI",
+    definition: "请在右上角「AI 设置」配置模型接口以查询任意学科专业术语。",
+    intuition: "配置后将自动生成中英定义、直觉类比、核心公式与本文语境作用，并永久缓存到本地 SQLite。",
+    contextRole: "请在右上角「AI 设置」填入 DeepSeek / Gemini / OpenAI 或本地 Ollama 地址。",
+    relatedTerms: [],
   };
 }
 

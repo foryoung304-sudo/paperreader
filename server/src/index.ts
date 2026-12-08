@@ -9,6 +9,7 @@ import {
   aiExplainSentence,
   aiGenerateGuideChunk,
   aiGenerateOverview,
+  aiLookupTerm,
   aiLookupWord,
   callLLM,
   hasConfiguredAI,
@@ -16,6 +17,7 @@ import {
   type PaperGuide,
   type PaperOverview,
   type SentenceExplanation,
+  type TermEntry,
   type WordEntry,
 } from "./ai";
 
@@ -595,6 +597,43 @@ app.post("/api/word/lookup", async (req, res) => {
   }
 });
 
+app.post("/api/term/lookup", async (req, res) => {
+  try {
+    const { term, sentence, paperTitle } = req.body as {
+      term: string;
+      sentence?: string;
+      paperTitle?: string;
+    };
+    const clean = (term || "").trim().replace(/\s+/g, " ");
+    if (!clean) {
+      res.status(400).json({ error: "Missing term" });
+      return;
+    }
+    const key = hashStr(`term::${clean.toLowerCase()}::${sentence || ""}`);
+    const cached = db.prepare("SELECT result_json FROM word_lookups WHERE lookup_key = ?").get(key) as
+      | { result_json: string }
+      | undefined;
+    if (cached && hasConfiguredAI()) {
+      const entry = parseJson<TermEntry | null>(cached.result_json, null);
+      if (entry && !entry.contextRole.includes("AI 设置")) {
+        logActivity("word");
+        res.json({ entry, cached: true });
+        return;
+      }
+    }
+    const entry = await aiLookupTerm(clean, sentence || "", paperTitle);
+    if (hasConfiguredAI()) {
+      db.prepare(
+        "INSERT OR REPLACE INTO word_lookups (lookup_key, word, sentence, result_json, created_at) VALUES (?, ?, ?, ?, ?)",
+      ).run(key, clean, sentence || "", JSON.stringify(entry), Date.now());
+    }
+    logActivity("word");
+    res.json({ entry, cached: false });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "查术语失败" });
+  }
+});
+
 // ---------- Sentence Explanation & Followups ----------
 
 app.post("/api/sentence/explain", async (req, res) => {
@@ -869,28 +908,39 @@ app.get("/api/vocab", (req, res) => {
       paperId: (r.paper_id as number | null) ?? null,
       paperTitle: r.paper_title as string,
       status: r.status as "learning" | "known",
+      kind: (r.kind as "word" | "term" | undefined) || "word",
+      termMeta: r.term_meta_json ? parseJson<TermEntry | undefined>(r.term_meta_json as string, undefined) : undefined,
       createdAt: new Date(r.created_at as number).toISOString(),
     })),
   });
 });
 
 app.post("/api/vocab", (req, res) => {
-  const { entry, sentence, paperId, paperTitle } = req.body as {
+  const { entry, sentence, paperId, paperTitle, kind, termMeta } = req.body as {
     entry: WordEntry;
     sentence: string;
     paperId?: number;
     paperTitle: string;
+    kind?: "word" | "term";
+    termMeta?: TermEntry;
   };
   const existing = db
-    .prepare("SELECT id FROM vocab WHERE LOWER(word) = LOWER(?)")
-    .get(entry.word) as { id: number } | undefined;
+    .prepare("SELECT id, term_meta_json FROM vocab WHERE LOWER(word) = LOWER(?)")
+    .get(entry.word) as { id: number; term_meta_json?: string | null } | undefined;
   if (existing) {
+    if (kind === "term" && termMeta && !existing.term_meta_json) {
+      db.prepare("UPDATE vocab SET kind = 'term', term_meta_json = ? WHERE id = ?").run(
+        JSON.stringify(termMeta),
+        existing.id,
+      );
+    }
     res.json({ id: existing.id, alreadySaved: true });
     return;
   }
+  const resolvedKind = kind ?? (termMeta ? "term" : "word");
   const info = db
     .prepare(
-      "INSERT INTO vocab (word, phonetic, part_of_speech, meanings_json, context_meaning, memory_tip, sentence, paper_id, paper_title, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'learning', ?)",
+      "INSERT INTO vocab (word, phonetic, part_of_speech, meanings_json, context_meaning, memory_tip, sentence, paper_id, paper_title, status, kind, term_meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'learning', ?, ?, ?)",
     )
     .run(
       entry.word,
@@ -902,6 +952,8 @@ app.post("/api/vocab", (req, res) => {
       sentence || "",
       paperId ?? null,
       paperTitle || "",
+      resolvedKind,
+      termMeta ? JSON.stringify(termMeta) : null,
       Date.now(),
     );
   logActivity("vocab", paperId);

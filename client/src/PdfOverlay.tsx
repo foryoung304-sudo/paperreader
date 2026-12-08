@@ -300,6 +300,7 @@ export function PdfOverlay({
   onUpdateNoteStyle,
   onOpenNoteInSidebar,
   onAskSelection,
+  onLookupTerm,
 }: {
   url: string;
   pageIdx: number;
@@ -336,6 +337,7 @@ export function PdfOverlay({
   onUpdateNoteStyle?: (noteId: string, patch: { markStyle?: NoteMarkStyle; color?: NoteColor }) => void;
   onOpenNoteInSidebar?: (noteId: string) => void;
   onAskSelection?: (text: string) => void;
+  onLookupTerm?: (term: string, sentence: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageBoxRef = useRef<HTMLDivElement>(null);
@@ -1540,6 +1542,27 @@ export function PdfOverlay({
                       className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--emerald)] hover:text-[var(--emerald)]"
                     >
                       侧栏
+                    </button>
+                  )}
+                  {onLookupTerm && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const normSel = selectedText.trim().replace(/\s+/g, " ");
+                        const selLower = normSel.toLowerCase();
+                        const matched =
+                          pageView?.sentences.find((s) =>
+                            s.text.replace(/\s+/g, " ").toLowerCase().includes(selLower),
+                          )?.text ?? normSel;
+                        onLookupTerm(normSel, matched);
+                        setSelectedText("");
+                        setSelectedRects([]);
+                        setInlineComposerOpen(false);
+                        window.getSelection()?.removeAllRanges();
+                      }}
+                      className="rounded-lg bg-[var(--accent2)] px-2 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                    >
+                      查术语
                     </button>
                   )}
                   {onAskSelection && (

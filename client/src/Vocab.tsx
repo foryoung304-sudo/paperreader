@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowLeft, CheckCircle2, RotateCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, GraduationCap, RotateCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { api, type VocabEntry } from "./api";
+import { MathText } from "./components/MathText";
 
 type Filter = "all" | "learning" | "known";
+type KindFilter = "all" | "word" | "term";
+
+function isTermEntry(e: VocabEntry): boolean {
+  return e.kind === "term" || Boolean(e.termMeta);
+}
 
 export function Vocab({ onBack }: { onBack: () => void }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [search, setSearch] = useState("");
   const [reviewing, setReviewing] = useState(false);
 
@@ -16,17 +23,32 @@ export function Vocab({ onBack }: { onBack: () => void }) {
     queryFn: () => api.listVocab(filter),
   });
 
+  const counts = useMemo(() => {
+    const raw = query.data?.entries ?? [];
+    const termCount = raw.filter(isTermEntry).length;
+    return { all: raw.length, term: termCount, word: raw.length - termCount };
+  }, [query.data]);
+
   const entries = useMemo(() => {
     const raw = query.data?.entries ?? [];
-    if (!search.trim()) return raw;
+    const byKind =
+      kindFilter === "all"
+        ? raw
+        : kindFilter === "term"
+          ? raw.filter(isTermEntry)
+          : raw.filter((e) => !isTermEntry(e));
+    if (!search.trim()) return byKind;
     const q = search.trim().toLowerCase();
-    return raw.filter(
+    return byKind.filter(
       (e) =>
         e.word.toLowerCase().includes(q) ||
         e.contextMeaning.toLowerCase().includes(q) ||
-        e.commonMeanings.some((m) => m.toLowerCase().includes(q)),
+        e.commonMeanings.some((m) => m.toLowerCase().includes(q)) ||
+        (e.termMeta?.zhName.toLowerCase().includes(q) ?? false) ||
+        (e.termMeta?.domain.toLowerCase().includes(q) ?? false) ||
+        (e.termMeta?.definition.toLowerCase().includes(q) ?? false),
     );
-  }, [query.data, search]);
+  }, [query.data, kindFilter, search]);
 
   return (
     <div className="paper-ambient min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -40,7 +62,7 @@ export function Vocab({ onBack }: { onBack: () => void }) {
             >
               <ArrowLeft className="h-3.5 w-3.5" /> 返回
             </button>
-            <h1 className="serif-sc text-lg font-bold">生词本</h1>
+            <h1 className="serif-sc text-lg font-bold">生词与术语本</h1>
           </div>
 
           {!reviewing && entries.length > 0 && (
@@ -61,27 +83,55 @@ export function Vocab({ onBack }: { onBack: () => void }) {
         ) : (
           <>
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
-                {(
-                  [
-                    ["all", "全部"],
-                    ["learning", "学习中"],
-                    ["known", "已掌握"],
-                  ] as [Filter, string][]
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setFilter(val)}
-                    className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                      filter === val
-                        ? "bg-[var(--text)] text-[var(--bg)]"
-                        : "text-[var(--dim)] hover:text-[var(--text)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+                  {(
+                    [
+                      ["all", `全部 (${counts.all})`],
+                      ["word", `生词 (${counts.word})`],
+                      ["term", `术语 (${counts.term})`],
+                    ] as [KindFilter, string][]
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setKindFilter(val)}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                        kindFilter === val
+                          ? val === "term"
+                            ? "bg-[var(--accent2)] text-white"
+                            : "bg-[var(--accent)] text-white"
+                          : "text-[var(--dim)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {val === "term" && <GraduationCap className="h-3.5 w-3.5" />}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+                  {(
+                    [
+                      ["all", "不限状态"],
+                      ["learning", "学习中"],
+                      ["known", "已掌握"],
+                    ] as [Filter, string][]
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFilter(val)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                        filter === val
+                          ? "bg-[var(--text)] text-[var(--bg)]"
+                          : "text-[var(--dim)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="relative w-full sm:w-64">
@@ -89,7 +139,7 @@ export function Vocab({ onBack }: { onBack: () => void }) {
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索英文术语或释义…"
+                  placeholder="搜索英文术语、领域或释义…"
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2 pr-3 pl-9 text-xs outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -97,8 +147,10 @@ export function Vocab({ onBack }: { onBack: () => void }) {
 
             {entries.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] py-16 text-center text-sm text-[var(--dim)]">
-                <p>暂无匹配的生词记录。</p>
-                <p className="mt-1 text-xs">在论文原版页面开启「查词」模式，点词后点击「存入生词本」即可收录。</p>
+                <p>{kindFilter === "term" ? "暂无匹配的术语记录。" : "暂无匹配的生词或术语记录。"}</p>
+                <p className="mt-1 text-xs">
+                  在论文阅读页点「查词」收录单词，或用「划选 → 查术语」/ 顶部「术语」查完后点击「存入术语本」即可收录。
+                </p>
               </div>
             ) : (
               <ul className="grid gap-4 sm:grid-cols-2">
@@ -131,6 +183,8 @@ function VocabCard({ entry }: { entry: VocabEntry }) {
     },
   });
 
+  const isTerm = isTermEntry(entry);
+
   return (
     <motion.li
       layout
@@ -140,9 +194,14 @@ function VocabCard({ entry }: { entry: VocabEntry }) {
     >
       <div>
         <div className="flex flex-wrap items-baseline gap-2">
+          {isTerm && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent2-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent2)]">
+              <GraduationCap className="h-3 w-3" /> {entry.termMeta?.domain || "术语"}
+            </span>
+          )}
           <span className="serif-en text-xl font-bold">{entry.word}</span>
-          <span className="mono text-xs text-[var(--dim)]">{entry.phonetic}</span>
-          <span className="text-xs italic text-[var(--dim)]">{entry.partOfSpeech}</span>
+          {!isTerm && <span className="mono text-xs text-[var(--dim)]">{entry.phonetic}</span>}
+          {!isTerm && <span className="text-xs italic text-[var(--dim)]">{entry.partOfSpeech}</span>}
           <span
             className={`ml-auto rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
               entry.status === "known"
@@ -153,11 +212,27 @@ function VocabCard({ entry }: { entry: VocabEntry }) {
             {entry.status === "known" ? "已掌握" : "学习中"}
           </span>
         </div>
-        <p className="mt-2 text-sm font-medium">{entry.commonMeanings.join("；")}</p>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">本句义：{entry.contextMeaning}</p>
+        <p className="mt-2 text-sm font-medium">
+          {isTerm ? entry.termMeta?.zhName || entry.commonMeanings.join("；") : entry.commonMeanings.join("；")}
+        </p>
+        {isTerm && entry.termMeta?.definition && (
+          <div className="mt-1.5 text-xs leading-relaxed text-[var(--text)]">
+            <MathText text={entry.termMeta.definition} />
+          </div>
+        )}
+        <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
+          {isTerm ? "本文作用：" : "本句义："}
+          {entry.contextMeaning}
+        </p>
+        {isTerm && entry.termMeta?.formulaHint && (
+          <div className="mt-1.5 overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs">
+            <MathText text={entry.termMeta.formulaHint} />
+          </div>
+        )}
         {entry.memoryTip && (
           <p className="mt-1.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--accent2)]">
-            记忆提示：{entry.memoryTip}
+            {isTerm ? "直觉类比：" : "记忆提示："}
+            {entry.memoryTip}
           </p>
         )}
         <p className="serif-en mt-2.5 line-clamp-2 text-xs italic leading-relaxed text-[var(--dim)]">
@@ -270,11 +345,17 @@ function FlashcardReview({ entries, onExit }: { entries: VocabEntry[]; onExit: (
         >
           {/* Front */}
           <div className="backface-hidden absolute inset-0 flex flex-col items-center justify-center rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center shadow-[var(--shadow-md)]">
-            <span className="rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-[11px] text-[var(--dim)]">
-              {current.partOfSpeech}
+            <span
+              className={`rounded-full px-3 py-1 text-[11px] font-medium ${
+                isTermEntry(current)
+                  ? "bg-[var(--accent2-soft)] text-[var(--accent2)]"
+                  : "bg-[var(--bg-subtle)] text-[var(--dim)]"
+              }`}
+            >
+              {isTermEntry(current) ? `术语 · ${current.termMeta?.domain || "学术"}` : current.partOfSpeech}
             </span>
-            <h2 className="serif-en mt-4 text-4xl font-bold">{current.word}</h2>
-            <p className="mono mt-2 text-sm text-[var(--dim)]">{current.phonetic}</p>
+            <h2 className="serif-en mt-4 text-3xl font-bold sm:text-4xl">{current.word}</h2>
+            {!isTermEntry(current) && <p className="mono mt-2 text-sm text-[var(--dim)]">{current.phonetic}</p>}
             <p className="serif-en mt-6 max-w-md text-sm italic leading-relaxed text-[var(--dim)]">
               “{current.sentence}”
             </p>
@@ -284,21 +365,33 @@ function FlashcardReview({ entries, onExit }: { entries: VocabEntry[]; onExit: (
           </div>
 
           {/* Back */}
-          <div className="backface-hidden rotate-y-180 absolute inset-0 flex flex-col justify-between rounded-3xl border border-[var(--accent)] bg-[var(--surface)] p-8 shadow-[var(--shadow-md)]">
+          <div className="backface-hidden rotate-y-180 absolute inset-0 flex flex-col justify-between overflow-y-auto rounded-3xl border border-[var(--accent)] bg-[var(--surface)] p-8 shadow-[var(--shadow-md)]">
             <div>
-              <div className="flex items-baseline justify-between">
+              <div className="flex items-baseline justify-between gap-2">
                 <h3 className="serif-en text-2xl font-bold">{current.word}</h3>
-                <span className="text-xs text-[var(--dim)]">出自《{current.paperTitle.slice(0, 28)}》</span>
+                <span className="shrink-0 text-xs text-[var(--dim)]">出自《{current.paperTitle.slice(0, 28)}》</span>
               </div>
-              <p className="mt-4 text-base font-semibold">{current.commonMeanings.join("；")}</p>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">语境：{current.contextMeaning}</p>
+              <p className="mt-4 text-base font-semibold">
+                {isTermEntry(current)
+                  ? current.termMeta?.zhName || current.commonMeanings.join("；")
+                  : current.commonMeanings.join("；")}
+              </p>
+              {isTermEntry(current) && current.termMeta?.definition && (
+                <div className="mt-2 text-xs leading-relaxed text-[var(--text)]">
+                  <MathText text={current.termMeta.definition} />
+                </div>
+              )}
+              <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+                {isTermEntry(current) ? "本文作用：" : "语境："}
+                {current.contextMeaning}
+              </p>
               {current.memoryTip && (
                 <div className="mt-4 rounded-xl bg-[var(--accent2-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--accent2)]">
-                  <strong>说明：</strong> {current.memoryTip}
+                  <strong>{isTermEntry(current) ? "直觉：" : "说明："}</strong> {current.memoryTip}
                 </div>
               )}
             </div>
-            <p className="text-center text-xs text-[var(--dim)]">选择下方掌握状态进入下一张</p>
+            <p className="mt-3 text-center text-xs text-[var(--dim)]">选择下方掌握状态进入下一张</p>
           </div>
         </motion.div>
       </div>

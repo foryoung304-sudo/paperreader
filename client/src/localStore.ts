@@ -17,6 +17,7 @@ import type {
   PaperRelation,
   PaperSummary,
   SentenceExplanation,
+  TermEntry,
   VocabEntry,
   WordEntry,
 } from "./api";
@@ -85,6 +86,7 @@ interface StoreSnapshot {
   annotations: Record<string, InkStroke[]>; // `${paperId}:${page}`
   vocab: VocabEntry[];
   wordLookups: Record<string, WordEntry>; // `${word.toLowerCase()}::${hash}`
+  termLookups: Record<string, TermEntry>; // `${term.toLowerCase()}::${hash}`
   explanations: Record<string, ExplanationRecord>;
   followups: Record<string, FollowupRecord[]>;
   chats: Record<number, ChatMessage[]>;
@@ -113,6 +115,7 @@ function defaultSnapshot(): StoreSnapshot {
     annotations: {},
     vocab: [],
     wordLookups: {},
+    termLookups: {},
     explanations: {},
     followups: {},
     chats: {},
@@ -619,10 +622,19 @@ export const localStore = {
     sentence: string;
     paperId?: number;
     paperTitle: string;
+    kind?: "word" | "term";
+    termMeta?: TermEntry;
   }): Promise<{ id: number; alreadySaved: boolean }> {
     const snap = await readSnapshot();
     const existing = snap.vocab.find((v) => v.word.toLowerCase() === payload.entry.word.toLowerCase());
-    if (existing) return { id: existing.id, alreadySaved: true };
+    if (existing) {
+      if (payload.kind === "term" && payload.termMeta && !existing.termMeta) {
+        existing.kind = "term";
+        existing.termMeta = payload.termMeta;
+        await writeSnapshot(snap);
+      }
+      return { id: existing.id, alreadySaved: true };
+    }
     const id = snap.nextId++;
     snap.vocab.push({
       ...payload.entry,
@@ -631,6 +643,8 @@ export const localStore = {
       paperId: payload.paperId ?? null,
       paperTitle: payload.paperTitle,
       status: "learning",
+      kind: payload.kind ?? (payload.termMeta ? "term" : "word"),
+      termMeta: payload.termMeta,
       createdAt: new Date().toISOString(),
     });
     await writeSnapshot(snap);
@@ -677,6 +691,37 @@ export const localStore = {
       paperId: ctx?.paperId,
       page: ctx?.page,
       word: (entry.word || word).toLowerCase(),
+      hour: now.getHours(),
+      ts: now.getTime(),
+    });
+    await writeSnapshot(snap);
+  },
+
+  async getCachedTerm(term: string, sentence: string): Promise<TermEntry | null> {
+    const snap = await readSnapshot();
+    const map = snap.termLookups ?? {};
+    const key = `${term.trim().toLowerCase()}::${hashText(sentence)}`;
+    return map[key] ?? null;
+  },
+
+  async setCachedTerm(
+    term: string,
+    sentence: string,
+    entry: TermEntry,
+    ctx?: { paperId?: number; page?: number },
+  ): Promise<void> {
+    const snap = await readSnapshot();
+    if (!snap.termLookups) snap.termLookups = {};
+    const key = `${term.trim().toLowerCase()}::${hashText(sentence)}`;
+    snap.termLookups[key] = entry;
+    const now = new Date();
+    snap.activity.push({
+      day: todayKey(now),
+      kind: "word",
+      value: 1,
+      paperId: ctx?.paperId,
+      page: ctx?.page,
+      word: (entry.term || term).toLowerCase(),
       hour: now.getHours(),
       ts: now.getTime(),
     });

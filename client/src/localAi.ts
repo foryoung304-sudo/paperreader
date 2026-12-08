@@ -5,6 +5,7 @@ import type {
   GuideSection,
   PaperOverview,
   SentenceExplanation,
+  TermEntry,
   WordEntry,
 } from "./api";
 import type { SourceBlock } from "./bilingual";
@@ -357,6 +358,150 @@ export async function localLookupWord(word: string, sentence: string): Promise<W
     commonMeanings: ["离线词库未收录"],
     contextMeaning: "在右上角「AI 设置」配置 API Key 即可查询完整中文释义。",
     memoryTip: "",
+  };
+}
+
+const TERM_GLOSSARY: Record<string, Omit<TermEntry, "contextRole">> = {
+  "differential privacy": {
+    term: "Differential Privacy (DP)",
+    zhName: "差分隐私",
+    domain: "隐私保护 / 安全",
+    definition: "通过向查询结果或梯度注入可控随机噪声，使任意单条样本的增删对输出分布的影响不超过预设隐私预算 ε。",
+    intuition: "把每个人的真实数据藏进“适度雾气”里：宏观统计依然准确，但攻击者看不出某个人到底在不在数据集里。",
+    formulaHint: "$\\Pr[\\mathcal{M}(D) \\in S] \\le e^{\\epsilon}\\Pr[\\mathcal{M}(D') \\in S] + \\delta$",
+    relatedTerms: ["Privacy Budget", "Laplace Mechanism", "Membership Inference"],
+  },
+  "information bottleneck": {
+    term: "Information Bottleneck (IB)",
+    zhName: "信息瓶颈",
+    domain: "信息论 / 表征学习",
+    definition: "在压缩输入 X 得到紧凑表征 Z（最小化 I(X;Z)）的同时，最大化表征对目标任务 Y 的互信息 I(Z;Y)。",
+    intuition: "像过安检只带必需品：扔掉与任务无关的冗余细节，只保留对预测最有用的语义精华。",
+    formulaHint: "$\\min I(X;Z) - \\beta I(Z;Y)$",
+    relatedTerms: ["Mutual Information", "Rate-Distortion", "Semantic Communication"],
+  },
+  "semantic communication": {
+    term: "Semantic Communication",
+    zhName: "语义通信",
+    domain: "无线通信 / 6G",
+    definition: "突破传统比特级精确传输范式，仅提取并传输与接收端任务直接相关的语义信息，大幅降低带宽开销。",
+    intuition: "传“画的是什么意思”而不是逐像素无损传整张图，在低信噪比下也能保住任务效果。",
+    relatedTerms: ["Information Bottleneck", "Joint Source-Channel Coding", "Task-Oriented Communication"],
+  },
+  "mutual information": {
+    term: "Mutual Information (MI)",
+    zhName: "互信息",
+    domain: "信息论",
+    definition: "度量两个随机变量之间共享信息量的非负指标，表示已知一个变量后另一个变量不确定性的减少量。",
+    intuition: "两个变量之间的“默契度”：彼此完全独立时为 0，相关性越强互信息越大。",
+    formulaHint: "$I(X;Y) = \\sum_{x,y} p(x,y)\\log\\frac{p(x,y)}{p(x)p(y)}$",
+    relatedTerms: ["KL Divergence", "Shannon Entropy", "Information Bottleneck"],
+  },
+  "rate-distortion": {
+    term: "Rate-Distortion Theory",
+    zhName: "率失真理论",
+    domain: "信息论 / 有损压缩",
+    definition: "刻画在给定允许失真度 D 的前提下，信源编码所需的理论最小码率 R(D) 之间的权衡边界。",
+    intuition: "压得越狠（码率越低）画质损失越大（失真越高），率失真函数给出了不可逾越的物理极限。",
+    formulaHint: "$R(D) = \\min_{p(\\hat{x}|x):\\,\\mathbb{E}[d(X,\\hat{X})]\\le D} I(X;\\hat{X})$",
+    relatedTerms: ["Information Bottleneck", "Mutual Information", "Channel Capacity"],
+  },
+  "model inversion": {
+    term: "Model Inversion Attack",
+    zhName: "模型反演攻击",
+    domain: "AI 安全 / 隐私保护",
+    definition: "攻击者利用模型输出、置信度或中间层特征反向重构出敏感训练输入数据的隐私攻击方式。",
+    intuition: "只看模型输出的“影子”或中间特征，倒推出原始人脸或敏感图像长什么样。",
+    relatedTerms: ["Membership Inference", "Gradient Leakage", "Differential Privacy"],
+  },
+  "membership inference": {
+    term: "Membership Inference Attack (MIA)",
+    zhName: "成员推理攻击",
+    domain: "AI 安全 / 隐私保护",
+    definition: "给定一条数据样本与目标模型的黑盒/白盒访问权限，判断该样本是否曾被用于训练该模型。",
+    intuition: "因为模型对见过的训练样本通常更“自信”，攻击者据此猜出某人的数据是否参与了训练。",
+    relatedTerms: ["Differential Privacy", "Model Inversion", "Overfitting"],
+  },
+  "kl divergence": {
+    term: "Kullback-Leibler (KL) Divergence",
+    zhName: "KL 散度 / 相对熵",
+    domain: "信息论 / 概率统计",
+    definition: "衡量用近似分布 Q 去拟合真实分布 P 时产生的额外信息损失，非负但不对称。",
+    intuition: "两个概率分布之间的“方向性距离”，常用于 VAE 与知识蒸馏的分布对齐约束。",
+    formulaHint: "$D_{\\mathrm{KL}}(P\\|Q) = \\sum_x P(x)\\log\\frac{P(x)}{Q(x)}$",
+    relatedTerms: ["Cross-Entropy", "Mutual Information", "Variational Autoencoder"],
+  },
+};
+
+export async function localLookupTerm(
+  term: string,
+  sentence: string,
+  paperTitle?: string,
+): Promise<TermEntry> {
+  const clean = term.trim().replace(/\s+/g, " ");
+  const settings = loadLocalSettings();
+
+  if (isLocalAIConfigured(settings)) {
+    const raw = await callClientLLM(
+      [
+        {
+          role: "system",
+          content: `你是资深科研论文术语词典助手，擅长电子信息、人工智能、通信、隐私安全、数学与计算机等学科。
+请针对用户选中的英文专业术语/短语/缩写，结合所在原句与论文标题，严格返回 JSON 对象，字段如下：
+- term: 规范英文术语（若输入是缩写如 IB/DP/ELBO，请尽量展开为 "Full Name (ABBR)"）
+- zhName: 中文标准学术译名（简洁准确，2-12字）
+- domain: 所属学科或子领域标签（如 "信息论 / 表征学习"）
+- definition: 一句话学术定义（严谨准确，30-70字）
+- intuition: 大白话直觉或类比解释（帮研究者秒懂核心思想，30-70字）
+- contextRole: 结合所给原句与论文主题，说明该术语在当前语境中的具体作用（1-2句话）
+- formulaHint: 可选核心公式字符串（使用规范 $...$ LaTeX，若该术语无标志性公式则返回空字符串 ""）
+- relatedTerms: 字符串数组，2-3个高度相关或常拿来对比的英文专业术语`,
+        },
+        {
+          role: "user",
+          content: `术语：${clean}${paperTitle ? `\n论文：《${paperTitle}》` : ""}${sentence ? `\n所在原句：${sentence}` : ""}`,
+        },
+      ],
+      { jsonMode: true, temperature: 0.2 },
+    );
+    const parsed = parseJsonFromLLM<Partial<TermEntry>>(raw);
+    return {
+      term: parsed.term?.trim() || clean,
+      zhName: parsed.zhName?.trim() || "专业术语",
+      domain: parsed.domain?.trim() || "学术术语",
+      definition: parsed.definition?.trim() || "暂无定义。",
+      intuition: parsed.intuition?.trim() || "",
+      contextRole: parsed.contextRole?.trim() || "请结合所在段落上下文理解其作用。",
+      formulaHint: parsed.formulaHint?.trim() || undefined,
+      relatedTerms: Array.isArray(parsed.relatedTerms)
+        ? parsed.relatedTerms.map((x) => String(x).trim()).filter(Boolean).slice(0, 4)
+        : [],
+    };
+  }
+
+  const key = clean.toLowerCase();
+  const exact = TERM_GLOSSARY[key];
+  const fuzzy =
+    exact ??
+    Object.entries(TERM_GLOSSARY).find(([k, v]) => key.includes(k) || k.includes(key) || v.term.toLowerCase().includes(key))?.[1];
+
+  if (fuzzy) {
+    return {
+      ...fuzzy,
+      contextRole: sentence
+        ? `当前处于离线模式，已匹配内置术语库；在右上角「AI 设置」配置 Key 后可结合本句生成论文语境精解。`
+        : `内置科研术语参考；配置 AI Key 后支持任意学科术语与上下文精解。`,
+    };
+  }
+
+  return {
+    term: clean,
+    zhName: "离线术语库未收录",
+    domain: "未配置 AI",
+    definition: "当前离线模式仅内置常见通信/信息论/隐私术语。",
+    intuition: "配置 AI 接口后，可对任意多词专业术语、缩写和数学概念生成中英定义、直觉类比、公式与本文语境作用。",
+    contextRole: "请在右上角「AI 设置」填入 DeepSeek / Gemini / OpenAI 或本地 Ollama Key 解锁全量术语查询。",
+    relatedTerms: [],
   };
 }
 

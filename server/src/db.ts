@@ -110,6 +110,8 @@ db.exec(`
     paper_id INTEGER,
     paper_title TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'learning',
+    kind TEXT NOT NULL DEFAULT 'word',
+    term_meta_json TEXT,
     created_at INTEGER NOT NULL
   );
 
@@ -126,6 +128,16 @@ db.exec(`
 // Safe incremental migration for existing SQLite databases
 try {
   db.exec("ALTER TABLE paper_notes ADD COLUMN free_notes_json TEXT NOT NULL DEFAULT '[]'");
+} catch {
+  // column already exists
+}
+try {
+  db.exec("ALTER TABLE vocab ADD COLUMN kind TEXT NOT NULL DEFAULT 'word'");
+} catch {
+  // column already exists
+}
+try {
+  db.exec("ALTER TABLE vocab ADD COLUMN term_meta_json TEXT");
 } catch {
   // column already exists
 }
